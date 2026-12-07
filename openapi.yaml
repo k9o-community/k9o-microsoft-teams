@@ -1,0 +1,262 @@
+openapi: "3.1.0"
+info:
+  title: Microsoft Teams Runtime API
+  description: |
+    Runtime API of the Microsoft Teams extension. It serves one route,
+    `GET /sync/status`, which returns the connection and sync state of one connected
+    Microsoft tenant from the project's own tables. It makes no Microsoft Graph call.
+
+    The other operations in this document (`/install`, `/uninstall`, `/webhook`,
+    `/sync/backfill`) have no handler registered.
+  version: "1.0.3"
+  contact:
+    name: Kilimanjaro
+    url: https://kilimanjaro.dev
+
+servers:
+  - url: "https://{orgSlug}.{apiHost}/@{projectSlug}/extensions/microsoft-teams/v1"
+    description: Microsoft Teams runtime API (project-scoped, v2.5.68 URL grammar)
+    variables:
+      orgSlug:
+        default: "my-org"
+        description: Organisation slug
+      apiHost:
+        default: "api-host"
+        description: The deployment's API host, filled from deployment config by the Console and CLI
+      projectSlug:
+        default: "my-project"
+        description: Project slug (kebab-case; `[a-z][a-z0-9-]{1,62}`)
+
+tags:
+  - name: install
+    description: OAuth install/uninstall lifecycle
+  - name: webhook
+    description: Inbound webhook ingress
+  - name: sync
+    description: Sync state inspection and backfill trigger
+  - name: configure
+    description: Post-install configuration (no operation is declared under this tag)
+
+paths:
+
+  /install:
+    post:
+      operationId: install_create
+      x-k9o-method: "lifecycle.install"
+      summary: Install via Microsoft Teams OAuth
+      description: |
+        No handler is registered for this operation. As declared, it completes an OAuth
+        installation handshake from an OAuth code and redirect URI.
+      tags: [install]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [oauth_code, redirect_uri]
+              properties:
+                oauth_code: { type: string }
+                redirect_uri: { type: string, format: uri }
+                state: { type: string }
+      responses:
+        "200":
+          description: Installed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  installation_id: { type: string }
+                  account_id: { type: string }
+                  installed_at: { type: integer, format: int64 }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /uninstall:
+    post:
+      operationId: install_remove
+      x-k9o-method: "lifecycle.uninstall"
+      summary: Uninstall + revoke OAuth grant
+      description: No handler is registered for this operation.
+      tags: [install]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installation_id]
+              properties:
+                installation_id: { type: string }
+      responses:
+        "200":
+          description: Uninstalled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: boolean }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /webhook:
+    post:
+      operationId: webhook_receive
+      x-k9o-method: "webhooks.receive"
+      summary: Inbound Microsoft Teams webhook receiver
+      description: |
+        No handler is registered for this operation. The manifest declares no webhook
+        ingress, so nothing receives Microsoft Graph change notifications.
+      tags: [webhook]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: |
+                Raw Microsoft Teams webhook payload (vendor-specific shape; refer to
+                Microsoft Teams webhook docs for canonical shapes per event type).
+              additionalProperties: true
+      responses:
+        "200":
+          description: Event processed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  event_id: { type: string }
+                  processed: { type: boolean }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /sync/status:
+    get:
+      operationId: sync_status_get
+      x-k9o-method: "sync.status"
+      summary: Get the connection and sync state of one connected Microsoft tenant
+      description: Reads the project's own tables; makes no Microsoft Graph call. Never returns tokens, secrets or raw rows.
+      tags: [sync]
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          description: The connected Microsoft (Entra) tenant id.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Sync state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncState" }
+        "400":
+          description: tenant_id missing
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+        "404":
+          description: No such Microsoft tenant connected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /sync/backfill:
+    post:
+      operationId: sync_backfill_trigger
+      x-k9o-method: "sync.backfill"
+      summary: Trigger backfill sync for specified resource type
+      description: No handler is registered for this operation.
+      tags: [sync]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installation_id, resourceType]
+              properties:
+                installation_id: { type: string }
+                resourceType:
+                  type: string
+                  description: |
+                    Vendor-specific resource type identifier (e.g. for Stripe:
+                    "customers" / "subscriptions" / "invoices"; for Slack:
+                    "channels" / "users"; refer to extension manifest schema.tables
+                    for the canonical list).
+                from_timestamp: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Backfill queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id: { type: string }
+                  queued_at: { type: integer, format: int64 }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+components:
+  schemas:
+
+    K9oErrorEnvelope:
+      type: object
+      description: |
+        The Kilimanjaro error envelope: a `code`, a `message`, and optionally a `correlationId` and `details`.
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        correlationId: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+
+    SyncState:
+      type: object
+      description: |
+        Connection and sync state of one Microsoft tenant, built from the extension's own tables. Times are unix seconds.
+      required: [tenant_id, token_expires_at, workspace_count, channel_count, message_count, meeting_count, subscriptions, per_event_type]
+      properties:
+        tenant_id: { type: string }
+        installed_at: { type: integer, format: int64 }
+        last_event_received_at: { type: integer, format: int64 }
+        token_expires_at: { type: integer, format: int64, description: "Unix seconds the access token expires; 0 means it does not expire." }
+        workspace_count: { type: integer }
+        channel_count: { type: integer }
+        message_count: { type: integer }
+        meeting_count: { type: integer }
+        subscriptions:
+          type: object
+          required: [active, expired, renewal_failed, deleted]
+          properties:
+            active: { type: integer }
+            expired: { type: integer }
+            renewal_failed: { type: integer }
+            deleted: { type: integer }
+            next_expiry_at: { type: integer, format: int64 }
+        per_event_type:
+          type: array
+          items:
+            type: object
+            required: [event_type, events_consumed]
+            properties:
+              event_type: { type: string, description: "resource type and change type, e.g. channel_message.created" }
+              events_consumed: { type: integer }
+              last_event_at: { type: integer, format: int64 }
